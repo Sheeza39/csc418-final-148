@@ -1,7 +1,5 @@
 package pk.edu.comsats.csc418;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -10,6 +8,9 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 
 public class App {
 
@@ -28,11 +29,28 @@ public class App {
         server.createContext("/multiply", ex -> calc(ex, "multiply"));
         server.createContext("/divide", ex -> calc(ex, "divide"));
         server.createContext("/metrics", App::metrics);
-        // TODO (R1): add the /score endpoint with your personal formula
+        server.createContext("/score", App::score);
 
         server.start();
         System.out.println("ShopCalc running on port 8080");
     }
+
+    private static void score(HttpExchange ex) throws IOException {
+    try {
+        Map<String, String> q = query(
+            ex.getRequestURI().getRawQuery()
+        );
+
+        int x = Integer.parseInt(q.get("x"));
+        int result = CALC.score(x);
+
+        send(ex, "/score", 200, result + "\n");
+
+    } catch (NumberFormatException e) {
+        send(ex, "/score", 400,
+            "Error: x must be a valid integer\n");
+    }
+}
 
     private static void calc(HttpExchange ex, String op) throws IOException {
         String path = "/" + op;
