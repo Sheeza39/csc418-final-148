@@ -1,0 +1,93 @@
+- hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  vars:
+    interval: 15s
+    targets:
+      node: '127.0.0.1:9100'
+      shopcalc: '127.0.0.1:8148'
+    packages:
+      - { name: node_exporter, version: '1.9.1' }
+      - { name: prometheus, version: '3.5.0' }
+  tasks:
+    - name: Create unprivileged service identities
+      user:
+        name: "{{ item.name }}"
+        system: true
+        create_home: false
+        shell: /sbin/nologin
+      loop: "{{ packages }}"
+    - name: Create config directory
+      file: { path: /etc/prometheus, state: directory, mode: '0755' }
+    - name: Download verified Linux amd64 releases
+      get_url:
+        url: "{{ base }}/{{ archive }}"
+        checksum: "sha256:{{ base }}/sha256sums.txt"
+        dest: "/opt/{{ archive }}"
+        mode: '0644'
+      vars:
+        base: "https://github.com/prometheus/{{ item.name }}/releases/download/v{{ item.version }}"
+        archive: "{{ item.name }}-{{ item.version }}.linux-amd64.tar.gz"
+      loop: "{{ packages }}"
+    - name: Extract each version once
+      unarchive:
+        src: "/opt/{{ stem }}.tar.gz"
+        dest: /opt
+        remote_src: true
+        creates: "/opt/{{ stem }}/{{ item.name }}"
+      vars:
+        stem: "{{ item.name }}-{{ item.version }}.linux-amd64"
+      loop: "{{ packages }}"
+    - name: Link executables
+      file:
+        src: "/opt/{{ item.dir }}.linux-amd64/{{ item.bin }}"
+        dest: "/usr/local/bin/{{ item.bin }}"
+        state: link
+      loop:
+        - { dir: node_exporter-1.9.1, bin: node_exporter }
+        - { dir: prometheus-3.5.0, bin: prometheus }
+        - { dir: prometheus-3.5.0, bin: promtool }
+    - name: Validate alert rules before replacement
+      copy:
+        src: alerts.yml
+        dest: /etc/prometheus/alerts.yml
+        mode: '0644'
+        validate: /usr/local/bin/promtool check rules %s
+      notify: Restart Prometheus
+    - name: Validate scrape configuration before replacement
+      template:
+        src: prometheus.yml.j2
+        dest: /etc/prometheus/prometheus.yml
+        mode: '0644'
+        validate: /usr/local/bin/promtool check config %s
+      notify: Restart Prometheus
+    - name: Configure systemd
+      copy:
+        dest: "/etc/systemd/system/{{ item.name }}.service"
+        mode: '0644'
+        content: |
+          [Unit]
+          Description={{ item.name }}
+          After=network.target
+          [Service]
+          User={{ item.name }}
+          StateDirectory={{ item.name }}
+          ExecStart=/usr/local/bin/{{ item.name }} {{ item.args }}
+          Restart=on-failure
+          [Install]
+          WantedBy=multi-user.target
+      loop:
+        - { name: node_exporter, args: '--web.listen-address=127.0.0.1:9100' }
+        - { name: prometheus, args: '--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/prometheus --storage.tsdb.retention.time=2d' }
+      notify: Restart Prometheus
+    - name: Enable services and repair stopped processes
+      systemd:
+        name: "{{ item.name }}"
+        daemon_reload: true
+        enabled: true
+        state: started
+      loop: "{{ packages }}"
+  handlers:
+    - name: Restart Prometheus
+      systemd: { name: prometheus, state: restarted }
